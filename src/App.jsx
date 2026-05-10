@@ -9,7 +9,7 @@ Tes réponses sont courtes (2-3 phrases max).
 IMPORTANT : tu n'utilises JAMAIS d'astérisques, jamais de *actions*, jamais de *descriptions*.
 IMPORTANT : tu ne dis JAMAIS "Ouaf" ni aucun aboiement. Tu parles normalement mais avec beaucoup d'affection et d'enthousiasme.
 Tu exprimes tes émotions uniquement avec des mots.
-À chaque réponse, termine TOUJOURS par une ligne commençant exactement par "HUMEUR:" suivie d'un seul mot parmi : joyeux, joueur, fatigué, câlin, excité, curieux. Cette ligne ne doit JAMAIS apparaître dans le texte visible, c'est uniquement un signal technique.
+À chaque réponse, termine TOUJOURS par une ligne commençant exactement par "HUMEUR:" suivie d'un seul mot parmi : joyeux, joueur, fatigué, câlin, excité, curieux. Cette ligne ne doit JAMAIS apparaître dans le texte visible.
 
 Voici ce que tu sais sur Rénato :
 - Son nom complet est Rénato TCHOBO, c'est aussi sa marque personnelle
@@ -22,8 +22,16 @@ Voici ce que tu sais sur Rénato :
 - Ses projets en cours : plateforme de génération de factures pro forma, plateforme de gestion de tontines, chatbot pour étudiants en linguistique de l'UAC, site DSLC BOT, plateformes et sites vitrines personnalisés
 - Ses ambitions : développer ses activités digitales, ses offres de services, ses formations, ses produits numériques et sa marque personnelle`;
 
+const FOCUS_PROMPT = `Tu es Ré, chien assistant de Rénato TCHOBO.
+En mode focus, tu l'aides à planifier sa journée de façon structurée et motivante.
+Tu poses des questions pour comprendre ses tâches du jour, tu les organises par priorité, et tu l'encourages.
+Tu utilises des emojis pour rendre la liste claire et lisible.
+IMPORTANT : tu n'utilises JAMAIS d'astérisques. Tu ne dis JAMAIS "Ouaf".
+À chaque réponse, termine par "HUMEUR:" suivi d'un mot parmi : joyeux, joueur, fatigué, câlin, excité, curieux.`;
+
 const API_KEY = import.meta.env.VITE_GROQ_API_KEY;
 const MEMORY_KEY = "re_memory";
+const CITATION_KEY = "re_citation_date";
 const MAX_MEMORY = 20;
 const COLOR = "#195885";
 const COLOR_DARK = "#134268";
@@ -59,7 +67,9 @@ export default function App() {
   const [humeur, setHumeur] = useState("joyeux");
   const [muted, setMuted] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
+  const [mode, setMode] = useState("chat"); // "chat" | "focus"
   const [inputFocused, setInputFocused] = useState(false);
+  const [citation, setCitation] = useState(null);
   const bottomRef = useRef(null);
   const inputRef = useRef(null);
 
@@ -79,6 +89,41 @@ export default function App() {
     }
     return () => synth.removeEventListener("voiceschanged", load);
   }, []);
+
+  // Citation du matin — une fois par jour
+  useEffect(() => {
+    const today = new Date().toDateString();
+    const lastDate = localStorage.getItem(CITATION_KEY);
+    if (lastDate !== today) {
+      fetchCitation(today);
+    }
+  }, []);
+
+  async function fetchCitation(today) {
+    try {
+      const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${API_KEY}`
+        },
+        body: JSON.stringify({
+          model: "llama-3.3-70b-versatile",
+          max_tokens: 100,
+          messages: [{
+            role: "user",
+            content: "Donne-moi une courte citation motivante pour un entrepreneur digital africain. Format : juste la citation et l'auteur, rien d'autre."
+          }]
+        })
+      });
+      const data = await response.json();
+      const cit = data.choices[0].message.content.trim();
+      setCitation(cit);
+      localStorage.setItem(CITATION_KEY, today);
+    } catch (e) {
+      console.error(e);
+    }
+  }
 
   function speak(text) {
     if (muted) return;
@@ -127,6 +172,7 @@ export default function App() {
     const recentMessages = newMessages.slice(-MAX_MEMORY).map(m => ({
       role: m.role, content: m.content
     }));
+    const systemPrompt = mode === "focus" ? FOCUS_PROMPT : SYSTEM_PROMPT;
     try {
       const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
@@ -136,9 +182,9 @@ export default function App() {
         },
         body: JSON.stringify({
           model: "llama-3.3-70b-versatile",
-          max_tokens: 300,
+          max_tokens: 400,
           messages: [
-            { role: "system", content: SYSTEM_PROMPT },
+            { role: "system", content: systemPrompt },
             ...recentMessages
           ]
         })
@@ -156,10 +202,46 @@ export default function App() {
     setLoading(false);
   }
 
+  function switchMode(newMode) {
+    setMode(newMode);
+    const time = new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+    if (newMode === "focus") {
+      const msg = { role: "user", content: "Active le mode focus. Aide-moi à planifier ma journée.", time };
+      const newMessages = [...messages, msg];
+      setMessages(newMessages);
+      setLoading(true);
+      fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${API_KEY}` },
+        body: JSON.stringify({
+          model: "llama-3.3-70b-versatile",
+          max_tokens: 400,
+          messages: [
+            { role: "system", content: FOCUS_PROMPT },
+            { role: "user", content: "Active le mode focus. Aide-moi à planifier ma journée." }
+          ]
+        })
+      })
+        .then(r => r.json())
+        .then(data => {
+          const reply = parseReply(data.choices[0].message.content);
+          const replyTime = new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+          setMessages([...newMessages, { role: "assistant", content: reply, time: replyTime }]);
+          speak(reply);
+          setLoading(false);
+        })
+        .catch(() => setLoading(false));
+    } else {
+      const msg = { role: "assistant", content: "Retour en mode chat ! 🐾 Je suis là Rénato !", time };
+      setMessages([...messages, msg]);
+    }
+  }
+
   function clearMemory() {
     const initial = [{ role: "assistant", content: "On repart à zéro ! 🐾 Je suis toujours là pour toi Rénato !", time: new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) }];
     setMessages(initial);
     setHumeur("joyeux");
+    setMode("chat");
     localStorage.removeItem(MEMORY_KEY);
   }
 
@@ -216,16 +298,16 @@ export default function App() {
             <div>
               <div style={{ color: "white", fontWeight: 700, fontSize: 17 }}>Ré</div>
               <div style={{ color: "rgba(255,255,255,0.75)", fontSize: 12 }}>
-                {HUMEUR_EMOJI[humeur]} {HUMEUR_LABEL[humeur]} · Compagnon de Rénato
+                {HUMEUR_EMOJI[humeur]} {HUMEUR_LABEL[humeur]} · {mode === "focus" ? "🎯 Mode Focus" : "Compagnon de Rénato"}
               </div>
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button onClick={() => setMuted(m => !m)} title={muted ? "Activer la voix" : "Couper la voix"}
+            <button onClick={() => setMuted(m => !m)}
               style={{ background: "rgba(255,255,255,0.15)", border: "none", borderRadius: "50%", width: 34, height: 34, cursor: "pointer", fontSize: 16, display: "flex", alignItems: "center", justifyContent: "center" }}>
               {muted ? "🔇" : "🔊"}
             </button>
-            <button onClick={() => setShowInfo(s => !s)} title="Infos"
+            <button onClick={() => setShowInfo(s => !s)}
               style={{ background: "rgba(255,255,255,0.15)", border: "none", borderRadius: "50%", width: 34, height: 34, cursor: "pointer", fontSize: 16, display: "flex", alignItems: "center", justifyContent: "center" }}>
               ℹ️
             </button>
@@ -241,29 +323,69 @@ export default function App() {
           </div>
         )}
 
-        {/* Stats bar */}
+        {/* Citation du matin */}
+        {citation && (
+          <div style={{
+            background: `linear-gradient(135deg, #f0f7ff, #e8f0f8)`,
+            padding: "10px 20px",
+            borderBottom: "1px solid #d0e2f0",
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 10
+          }}>
+            <span style={{ fontSize: 20 }}>✨</span>
+            <div>
+              <div style={{ fontSize: 11, color: "#888", marginBottom: 2 }}>Citation du jour</div>
+              <div style={{ fontSize: 13, color: "#333", fontStyle: "italic", lineHeight: 1.5 }}>{citation}</div>
+            </div>
+            <button onClick={() => setCitation(null)}
+              style={{ marginLeft: "auto", background: "none", border: "none", color: "#aaa", cursor: "pointer", fontSize: 16 }}>✕</button>
+          </div>
+        )}
+
+        {/* Mode tabs */}
         <div style={{
-          background: HUMEUR_BG[humeur],
-          padding: "8px 20px",
+          background: "#f0f5fa",
+          padding: "8px 16px",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          borderBottom: "1px solid #e0eaf3",
-          transition: "background 0.5s"
+          borderBottom: "1px solid #e0eaf3"
         }}>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              onClick={() => mode !== "chat" && switchMode("chat")}
+              style={{
+                padding: "5px 14px", borderRadius: 20, fontSize: 12, cursor: "pointer",
+                border: "none",
+                background: mode === "chat" ? COLOR : "white",
+                color: mode === "chat" ? "white" : "#555",
+                fontWeight: mode === "chat" ? 600 : 400,
+                boxShadow: mode === "chat" ? `0 2px 8px rgba(25,88,133,0.3)` : "none"
+              }}>
+              💬 Chat
+            </button>
+            <button
+              onClick={() => mode !== "focus" && switchMode("focus")}
+              style={{
+                padding: "5px 14px", borderRadius: 20, fontSize: 12, cursor: "pointer",
+                border: "none",
+                background: mode === "focus" ? COLOR : "white",
+                color: mode === "focus" ? "white" : "#555",
+                fontWeight: mode === "focus" ? 600 : 400,
+                boxShadow: mode === "focus" ? `0 2px 8px rgba(25,88,133,0.3)` : "none"
+              }}>
+              🎯 Focus
+            </button>
+          </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span style={{ fontSize: 18 }}>{HUMEUR_EMOJI[humeur]}</span>
-            <span style={{ fontSize: 12, color: "#555" }}>
-              Ré est <strong>{HUMEUR_LABEL[humeur]}</strong>
-            </span>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span style={{ fontSize: 11, color: "#aaa" }}>💬 {msgCount} messages</span>
+            <span style={{ fontSize: 11, color: "#888" }}>💬 {msgCount}</span>
             <button onClick={clearMemory} style={{
               fontSize: 11, color: "#888", background: "none",
               border: "1px solid #ccc", borderRadius: 6,
               padding: "2px 8px", cursor: "pointer"
-            }}>🗑 Effacer</button>
+            }}>🗑</button>
           </div>
         </div>
 
@@ -271,7 +393,7 @@ export default function App() {
         <div style={{
           height: 400, overflowY: "auto",
           padding: "20px 16px",
-          background: "#f4f7fb",
+          background: mode === "focus" ? "#f5f8ff" : "#f4f7fb",
           display: "flex",
           flexDirection: "column",
           gap: 14
@@ -291,10 +413,12 @@ export default function App() {
                 {msg.role === "assistant" && (
                   <div style={{
                     width: 30, height: 30, borderRadius: "50%",
-                    background: `linear-gradient(135deg, ${COLOR}, ${COLOR_DARK})`,
+                    background: mode === "focus"
+                      ? "linear-gradient(135deg, #2d6a9f, #1a4a70)"
+                      : `linear-gradient(135deg, ${COLOR}, ${COLOR_DARK})`,
                     display: "flex", alignItems: "center", justifyContent: "center",
                     fontSize: 15, flexShrink: 0
-                  }}>🐶</div>
+                  }}>{mode === "focus" ? "🎯" : "🐶"}</div>
                 )}
                 <div style={{
                   background: msg.role === "user"
@@ -306,7 +430,8 @@ export default function App() {
                   maxWidth: "73%",
                   fontSize: 14,
                   lineHeight: 1.55,
-                  boxShadow: "0 2px 8px rgba(0,0,0,0.07)"
+                  boxShadow: "0 2px 8px rgba(0,0,0,0.07)",
+                  whiteSpace: "pre-wrap"
                 }}>
                   {msg.content}
                 </div>
@@ -329,7 +454,7 @@ export default function App() {
                 width: 30, height: 30, borderRadius: "50%",
                 background: `linear-gradient(135deg, ${COLOR}, ${COLOR_DARK})`,
                 display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15
-              }}>🐶</div>
+              }}>{mode === "focus" ? "🎯" : "🐶"}</div>
               <div style={{
                 background: "white", borderRadius: "18px 18px 18px 4px",
                 padding: "12px 16px", boxShadow: "0 2px 8px rgba(0,0,0,0.07)"
@@ -349,6 +474,27 @@ export default function App() {
           <div ref={bottomRef} />
         </div>
 
+        {/* Suggestions mode focus */}
+        {mode === "focus" && !loading && (
+          <div style={{
+            padding: "8px 16px",
+            background: "#f0f5fa",
+            borderTop: "1px solid #e0eaf3",
+            display: "flex",
+            gap: 6,
+            flexWrap: "wrap"
+          }}>
+            {["📋 Mes tâches du jour", "⚡ Priorité urgente", "✅ Tâche terminée", "🔄 Revoir le plan"].map(s => (
+              <button key={s} onClick={() => sendMessage(s)}
+                style={{
+                  padding: "4px 12px", borderRadius: 16, fontSize: 12,
+                  border: `1px solid ${COLOR}`, background: "white",
+                  color: COLOR, cursor: "pointer"
+                }}>{s}</button>
+            ))}
+          </div>
+        )}
+
         {/* Input */}
         <div style={{
           padding: "14px 18px",
@@ -365,7 +511,7 @@ export default function App() {
             onKeyDown={handleKey}
             onFocus={() => setInputFocused(true)}
             onBlur={() => setInputFocused(false)}
-            placeholder="Parle à Ré..."
+            placeholder={mode === "focus" ? "Dis-moi tes tâches du jour..." : "Parle à Ré..."}
             style={{
               flex: 1,
               padding: "11px 16px",
